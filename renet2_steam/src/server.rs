@@ -1,5 +1,4 @@
 use std::collections::{HashMap, HashSet};
-use std::net::{SocketAddr, SocketAddrV4};
 use std::sync::Mutex;
 
 use renet2::{ClientId, RenetServer};
@@ -42,11 +41,9 @@ impl SteamServerTransport {
     pub fn new(server: &Server, config: SteamServerConfig) -> Result<Self, InvalidHandle> {
         let options: Vec<NetworkingConfigEntry> = Vec::new();
 
-        //TODO: CHANGE THIS TO USE create_hosted_dedicated_server_listen_socket ONCE IN PROD
-        let local_addr = SocketAddr::V4(SocketAddrV4::new(std::net::Ipv4Addr::new(0, 0, 0, 0), config.port as u16));
-
-        //TODO: CHANGE THIS TO USE create_hosted_dedicated_server_listen_socket ONCE IN PROD
-        let listen_socket = server.networking_sockets().create_listen_socket_ip(local_addr, options)?;
+        let listen_socket = server
+            .networking_sockets()
+            .create_hosted_dedicated_server_listen_socket(config.port as u32, options)?;
 
         Ok(Self {
             listen_socket: Mutex::new(listen_socket),
