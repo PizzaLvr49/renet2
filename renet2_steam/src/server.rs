@@ -1,11 +1,13 @@
 use std::collections::{HashMap, HashSet};
+use std::net::{SocketAddr, SocketAddrV4};
 use std::sync::Mutex;
 
 use renet2::{ClientId, RenetServer};
 use steamworks::{
     networking_sockets::{InvalidHandle, ListenSocket, NetConnection},
     networking_types::{AppNetConnectionEnd, ListenSocketEvent, NetConnectionEnd, NetworkingConfigEntry, SendFlags},
-    Client, FriendFlags, LobbyId, SteamId,
+    Server,
+    SteamId, // <-- Changed Client to Server
 };
 
 use super::MAX_MESSAGE_BATCH_SIZE;
@@ -15,36 +17,39 @@ pub enum AccessPermission {
     Public,
     /// No one can connect
     Private,
-    /// Only friends from the host can connect
-    FriendsOnly,
-    /// Only user from this list can connect
+    /// Only users from this list can connect
     InList(HashSet<SteamId>),
-    /// Users that are in the lobby can connect
-    InLobby(LobbyId),
+    // Note: FriendsOnly and InLobby have been removed.
+    // Dedicated Servers authenticate via the Game Server API
+    // and do not inherit a user's friends list or client lobbies.
 }
 
 pub struct SteamServerConfig {
     pub max_clients: usize,
     pub access_permission: AccessPermission,
+    pub port: i32, // Added to prevent hardcoding port 5000
 }
 
 #[cfg_attr(feature = "bevy", derive(bevy_ecs::resource::Resource))]
 pub struct SteamServerTransport {
     listen_socket: Mutex<ListenSocket>,
-    client: Client,
     max_clients: usize,
     access_permission: AccessPermission,
     connections: HashMap<ClientId, NetConnection>,
 }
 
 impl SteamServerTransport {
-    pub fn new(client: &Client, config: SteamServerConfig) -> Result<Self, InvalidHandle> {
+    pub fn new(server: &Server, config: SteamServerConfig) -> Result<Self, InvalidHandle> {
         let options: Vec<NetworkingConfigEntry> = Vec::new();
-        let listen_socket = client.networking_sockets().create_listen_socket_p2p(0, options)?;
+
+        //TODO: CHANGE THIS TO USE create_hosted_dedicated_server_listen_socket ONCE IN PROD
+        let local_addr = SocketAddr::V4(SocketAddrV4::new(std::net::Ipv4Addr::new(0, 0, 0, 0), config.port as u16));
+
+        //TODO: CHANGE THIS TO USE create_hosted_dedicated_server_listen_socket ONCE IN PROD
+        let listen_socket = server.networking_sockets().create_listen_socket_ip(local_addr, options)?;
 
         Ok(Self {
             listen_socket: Mutex::new(listen_socket),
-            client: client.clone(),
             max_clients: config.max_clients,
             access_permission: config.access_permission,
             connections: HashMap::new(),
@@ -73,13 +78,13 @@ impl SteamServerTransport {
         server.remove_connection(client_id);
     }
 
-    /// Disconnects all active clients including the host client from the server.
+    /// Disconnects all active clients from the server.
     pub fn disconnect_all(&mut self, server: &mut RenetServer, flush_last_packets: bool) {
         let keys = self.connections.keys().cloned().collect::<Vec<ClientId>>();
         for client_id in keys {
             let _ = self.connections.remove_entry(&client_id).unwrap().1.close(
                 NetConnectionEnd::App(AppNetConnectionEnd::generic_normal()),
-                Some("Client was kicked"),
+                Some("Server shutting down"),
                 flush_last_packets,
             );
             server.remove_connection(client_id);
@@ -126,15 +131,7 @@ impl SteamServerTransport {
                     let permitted = match &self.access_permission {
                         AccessPermission::Public => true,
                         AccessPermission::Private => false,
-                        AccessPermission::FriendsOnly => {
-                            let friend = self.client.friends().get_friend(steam_id);
-                            friend.has_friend(FriendFlags::IMMEDIATE)
-                        }
                         AccessPermission::InList(list) => list.contains(&steam_id),
-                        AccessPermission::InLobby(lobby) => {
-                            let users_in_lobby = self.client.matchmaking().lobby_members(*lobby);
-                            users_in_lobby.contains(&steam_id)
-                        }
                     };
 
                     if permitted {
@@ -168,7 +165,7 @@ impl SteamServerTransport {
                 continue;
             };
             let packets = server.get_packets_to_send(client_id).unwrap();
-            // TODO: while this works fine we should probably use the send_messages function from the listen_socket
+
             for packet in packets {
                 if let Err(e) = connection.send_message(&packet, SendFlags::UNRELIABLE) {
                     log::error!("Failed to send packet to client {client_id}: {e}");
